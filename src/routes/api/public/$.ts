@@ -243,11 +243,18 @@ async function handle(request: Request, path: string) {
     return getMarketCandles(request);
   }
 
+  if (path === "health") {
+    return json({
+      ok: true,
+      service: "FR-KING AURA Terminal Backend",
+      status: "online",
+      timestamp: new Date().toISOString(),
+    });
+  }
+
   const sb = await db();
   const method = request.method;
   const body: any = method === "POST" ? await request.json().catch(() => ({})) : {};
-
-  if (path === "health") return json({ ok: true, service: "FR-KING AURA Terminal Backend", status: "online", timestamp: new Date().toISOString() });
 
   if (path === "config") {
     const cfg = await getConfig(sb);
