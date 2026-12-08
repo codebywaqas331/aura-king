@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { CURRENCY_PAIRS } from "@/app/constants";
 
-// Single API router mirroring the original Express backend (/api/*), backed by Lovable Cloud.
+// Single API router mirroring the original Express backend (/api/*), backed by MySQL.
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
@@ -9,8 +9,6 @@ const CORS = {
 };
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers: CORS });
 const DEFAULT_PW = "FRK@2026#WaqasKing!Secure9x";
-const PUBLIC_SCHEMA_ERROR =
-  "The Supabase project does not expose the public schema. In Supabase Dashboard, open Project Settings > API > Exposed schemas, add public, and save. Then apply the database migration.";
 interface CandleIntervalConfig {
   providerInterval: string;
   factor: number;
@@ -194,18 +192,40 @@ export function calculateExpiry(label: string) {
   return { expires_at: new Date(Date.now() + (DUR[label] ?? 30) * DAY).toISOString(), lifetime: false };
 }
 
-async function db() {
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  return supabaseAdmin as any;
+function normalizeLicenseDevices(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map(String);
+  if (typeof value !== "string") return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
 }
-async function getConfig(sb: any) {
-  const { data } = await sb.from("app_config").select("data").eq("id", 1).maybeSingle();
-  return (data?.data ?? {}) as any;
+
+async function db() {
+  const { getMySqlPool } = await import("@/integrations/mysql/client");
+  return getMySqlPool();
+}
+async function getConfig(db: any) {
+  const [rows] = await db.execute(
+    "SELECT data FROM app_config WHERE id = 1 LIMIT 1",
+  );
+  const row = (rows as any[])[0];
+  if (!row) return {};
+  if (typeof row.data === "string") {
+    try {
+      return JSON.parse(row.data);
+    } catch {
+      return {};
+    }
+  }
+  return row.data ?? {};
 }
 const isAdmin = (cfg: any, pw: unknown) => typeof pw === "string" && pw.length > 0 && pw === (cfg.adminPassword || DEFAULT_PW);
 const rnd = () => Math.floor(1000 + Math.random() * 9000);
 
-async function createLicense(sb: any, i: any) {
+async function createLicense(db: any, i: any) {
   const duration = i.duration || "1 Month";
   const exp = calculateExpiry(duration);
   const now = new Date().toISOString();
@@ -224,13 +244,32 @@ async function createLicense(sb: any, i: any) {
     created_at: now,
     updated_at: now,
   };
-  const { error } = await sb.from("licenses").insert(lic);
-  if (error) {
-    if (error.code === "23505") throw new Error("License key already exists.");
-    if (error.code === "PGRST106" && error.message === "Invalid schema: public") {
-      throw new Error(PUBLIC_SCHEMA_ERROR);
-    }
-    throw new Error(error.message);
+  try {
+    await db.execute(
+      `INSERT INTO licenses
+       (id, license_key, full_name, phone, email, amount, status, duration_label,
+        expires_at, lifetime, max_devices, license_devices, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        lic.id,
+        lic.license_key,
+        lic.full_name,
+        lic.phone,
+        lic.email,
+        lic.amount,
+        lic.status,
+        lic.duration_label,
+        lic.expires_at,
+        lic.lifetime,
+        lic.max_devices,
+        JSON.stringify(lic.license_devices),
+        lic.created_at,
+        lic.updated_at,
+      ],
+    );
+  } catch (error: any) {
+    if (error?.code === "ER_DUP_ENTRY") throw new Error("License key already exists.");
+    throw error;
   }
   return lic;
 }
@@ -252,20 +291,20 @@ async function handle(request: Request, path: string) {
     });
   }
 
-  const sb = await db();
+  const mysql = await db();
   const method = request.method;
   const body: any = method === "POST" ? await request.json().catch(() => ({})) : {};
 
   if (path === "config") {
-    const cfg = await getConfig(sb);
+    const cfg = await getConfig(mysql);
     if (method === "GET") { const { adminPassword, ...safe } = cfg; return json(safe); }
     if (!isAdmin(cfg, body.password)) return json({ ok: false, error: "Unauthorized: Invalid admin password." }, 401);
     const u: any = {};
-    for (const k of ["apiKey", "supabaseUrl", "supabaseAnonKey", "authMode"]) if (body[k] !== undefined) u[k] = body[k];
+    for (const k of ["apiKey", "authMode"]) if (body[k] !== undefined) u[k] = body[k];
     if (body.allowMasterApiKeyBypass !== undefined) u.allowMasterApiKeyBypass = Boolean(body.allowMasterApiKeyBypass);
     if (typeof body.adminPassword === "string" && body.adminPassword.trim()) u.adminPassword = body.adminPassword.trim();
     const next = { ...cfg, ...u };
-    await sb.from("app_config").update({ data: next }).eq("id", 1);
+    await mysql.execute("UPDATE app_config SET data = ? WHERE id = 1", [JSON.stringify(next)]);
     const { adminPassword, ...safe } = next;
     return json({ ok: true, config: safe });
   }
@@ -274,12 +313,17 @@ async function handle(request: Request, path: string) {
     if (!body.key || typeof body.key !== "string") return json({ ok: false, error: "License key is required." }, 400);
     const key = body.key.trim().toUpperCase();
     const device = typeof body.device === "string" ? body.device.trim().slice(0, 200) : "device-unknown";
-    const cfg = await getConfig(sb);
+    const cfg = await getConfig(mysql);
     if (cfg.allowMasterApiKeyBypass && cfg.apiKey && key === String(cfg.apiKey).toUpperCase()) {
       return json({ ok: true, license: { id: "master_api_key", license_key: key, full_name: "VIP Master Admin", status: "approved", lifetime: true, duration_label: "Master API Key", max_devices: 999, license_devices: [device], created_at: new Date().toISOString() } });
     }
-    const { data: lic } = await sb.from("licenses").select("*").ilike("license_key", key).maybeSingle();
+    const [licRows] = await mysql.execute(
+      "SELECT * FROM licenses WHERE UPPER(license_key) = ? LIMIT 1",
+      [key],
+    );
+    const lic = (licRows as any[])[0];
     if (!lic) return json({ ok: false, error: "License key not found. Please register or contact @codetrader to purchase." });
+    lic.license_devices = normalizeLicenseDevices(lic.license_devices);
     if (lic.status === "blocked") return json({ ok: false, error: "This license has been blocked by administrator." });
     if (lic.status === "pending") return json({ ok: false, error: "Payment verification pending. Please wait for admin approval in the Admin Panel." });
     if (!lic.lifetime && lic.expires_at && new Date(lic.expires_at) < new Date())
@@ -291,7 +335,10 @@ async function handle(request: Request, path: string) {
       devices.push(device);
       lic.license_devices = devices;
       lic.updated_at = new Date().toISOString();
-      await sb.from("licenses").update({ license_devices: devices, updated_at: lic.updated_at }).eq("id", lic.id);
+      await mysql.execute(
+        "UPDATE licenses SET license_devices = ?, updated_at = ? WHERE id = ?",
+        [JSON.stringify(devices), lic.updated_at, lic.id],
+      );
     }
     return json({ ok: true, license: lic });
   }
@@ -299,31 +346,40 @@ async function handle(request: Request, path: string) {
   if (path === "register-key") {
     if (!body.full_name || !body.phone || !body.email) return json({ ok: false, error: "Full name, phone, and Gmail are required." }, 400);
     try {
-      const lic = await createLicense(sb, { full_name: body.full_name, phone: body.phone, email: body.email, amount: body.amount || "Pending Payment", duration: "1 Month", max_devices: 1, status: "pending" });
+      const lic = await createLicense(mysql, { full_name: body.full_name, phone: body.phone, email: body.email, amount: body.amount || "Pending Payment", duration: "1 Month", max_devices: 1, status: "pending" });
       return json({ ok: true, key: lic.license_key, license: lic });
     } catch (e: any) { return json({ ok: false, error: e.message || "Registration failed." }, 500); }
   }
 
   if (path.startsWith("admin/")) {
-    const cfg = await getConfig(sb);
+    const cfg = await getConfig(mysql);
     if (!isAdmin(cfg, body.password)) return json({ ok: false, error: path === "admin/login" ? "Invalid admin password." : "Invalid admin credentials." }, 401);
     if (path === "admin/login") return json({ ok: true });
     if (path === "admin/keys") {
-      const { data } = await sb.from("licenses").select("*").order("created_at", { ascending: false });
-      return json({ ok: true, keys: data ?? [] });
+      const [rows] = await mysql.execute("SELECT * FROM licenses ORDER BY created_at DESC");
+      const keys = (rows as any[]).map((lic) => ({ ...lic, license_devices: normalizeLicenseDevices(lic.license_devices) }));
+      return json({ ok: true, keys });
     }
     if (path === "admin/create-key") {
       try {
-        const lic = await createLicense(sb, { custom_key: body.custom_key, full_name: body.full_name || "VIP Client", phone: body.phone || "+966554573612", email: body.email || "client@frkings.pro", amount: "Admin Minted", duration: body.duration || "1 Month", max_devices: body.max_devices || 1, status: "approved" });
+        const lic = await createLicense(mysql, { custom_key: body.custom_key, full_name: body.full_name || "VIP Client", phone: body.phone || "+966554573612", email: body.email || "client@frkings.pro", amount: "Admin Minted", duration: body.duration || "1 Month", max_devices: body.max_devices || 1, status: "approved" });
         return json({ ok: true, license: lic });
       } catch (e: any) { return json({ ok: false, error: e.message || "Failed to mint key." }, 500); }
     }
     if (path === "admin/action") {
       const { id, action, duration, max_devices, deviceId } = body;
       if (!id || !action) return json({ ok: false, error: "License ID and action are required." }, 400);
-      const { data: lic } = await sb.from("licenses").select("*").or(`id.eq.${String(id).replace(/[,()]/g, "")},license_key.eq.${String(id).replace(/[,()]/g, "")}`).maybeSingle();
+      const [licRows] = await mysql.execute(
+        "SELECT * FROM licenses WHERE id = ? OR license_key = ? LIMIT 1",
+        [String(id).replace(/[,()]/g, ""), String(id).replace(/[,()]/g, "")],
+      );
+      const lic = (licRows as any[])[0];
       if (!lic) return json({ ok: false, error: "License not found." }, 400);
-      if (action === "delete") { await sb.from("licenses").delete().eq("id", lic.id); return json({ ok: true }); }
+      lic.license_devices = normalizeLicenseDevices(lic.license_devices);
+      if (action === "delete") {
+        await mysql.execute("DELETE FROM licenses WHERE id = ?", [lic.id]);
+        return json({ ok: true });
+      }
       const u: any = { updated_at: new Date().toISOString() };
       if (action === "approve") {
         u.status = "approved";
@@ -334,20 +390,29 @@ async function handle(request: Request, path: string) {
       else if (action === "remove_device" && deviceId)
         u.license_devices = (lic.license_devices || []).filter((d: string) => d.trim().toLowerCase() !== String(deviceId).trim().toLowerCase());
       else return json({ ok: false, error: `Unknown action: ${action}` }, 400);
-      const { data: updated } = await sb.from("licenses").update(u).eq("id", lic.id).select("*").single();
+      const setClauses: string[] = ["updated_at = ?"];
+      const values: any[] = [u.updated_at];
+      if (u.status !== undefined) { setClauses.push("status = ?"); values.push(u.status); }
+      if (u.duration_label !== undefined) { setClauses.push("duration_label = ?"); values.push(u.duration_label); }
+      if (u.expires_at !== undefined) { setClauses.push("expires_at = ?", "lifetime = ?"); values.push(u.expires_at, u.lifetime); }
+      if (u.max_devices !== undefined) { setClauses.push("max_devices = ?"); values.push(u.max_devices); }
+      if (u.license_devices !== undefined) { setClauses.push("license_devices = ?"); values.push(JSON.stringify(u.license_devices)); }
+      values.push(lic.id);
+      await mysql.execute(`UPDATE licenses SET ${setClauses.join(", ")} WHERE id = ?`, values);
+      const [updatedRows] = await mysql.execute("SELECT * FROM licenses WHERE id = ? LIMIT 1", [lic.id]);
+      const updated = (updatedRows as any[])[0];
+      if (updated) updated.license_devices = normalizeLicenseDevices(updated.license_devices);
       return json({ ok: true, license: updated });
     }
   }
 
-  if (path === "supabase/test") {
-    if (!body.url) return json({ ok: false, error: "Supabase URL is required." }, 400);
+  if (path === "mysql/test") {
     try {
-      const h: any = {};
-      if (body.key) { h.apikey = body.key; h.Authorization = `Bearer ${body.key}`; }
-      const r = await fetch(`${String(body.url).replace(/\/+$/, "")}/rest/v1/`, { headers: h });
-      if ([200, 401, 404].includes(r.status) || r.ok) return json({ ok: true, message: "Successfully reached Supabase URL endpoint.", tableStatus: "Active" });
-      return json({ ok: false, error: `Supabase returned HTTP status ${r.status}` });
-    } catch (e: any) { return json({ ok: false, error: `Could not reach ${body.url}: ${e.message || "Network error"}` }); }
+      await mysql.execute("SELECT 1");
+      return json({ ok: true, message: "Successfully connected to MySQL.", tableStatus: "Active" });
+    } catch (error: any) {
+      return json({ ok: false, error: `Could not connect to MySQL: ${error.message || "Database error"}` });
+    }
   }
 
   if (path === "signals") {
@@ -355,22 +420,30 @@ async function handle(request: Request, path: string) {
       const pageSize = 1000;
       const signals: Record<string, unknown>[] = [];
       for (let offset = 0; ; offset += pageSize) {
-        const { data, error } = await sb
-          .from("signals")
-          .select("*")
-          .order("created_at", { ascending: false })
-          .order("id", { ascending: true })
-          .range(offset, offset + pageSize - 1);
-        if (error) return json({ ok: false, error: "Unable to load signal history." }, 500);
-        signals.push(...(data ?? []));
-        if (!data || data.length < pageSize) break;
+        const [rows] = await mysql.execute(
+          "SELECT * FROM signals ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?",
+          [pageSize, offset],
+        );
+        const batch = rows as Record<string, unknown>[];
+        signals.push(...batch);
+        if (batch.length < pageSize) break;
       }
       return json({ ok: true, signals });
     }
     const s = body.signal;
     if (!s || !s.pair || !s.direction) return json({ ok: false, error: "Invalid signal payload." }, 400);
     const rec = { id: String(s.id || `sig_${Date.now()}`).slice(0, 100), pair: String(s.pair), market: s.market, timer: s.timer, mode: s.mode, direction: s.direction, entry: s.entry, expiry: s.expiry, accuracy: s.accuracy != null ? String(s.accuracy) : null, strength: s.strength != null ? String(s.strength) : null, created_at: new Date().toISOString() };
-    await sb.from("signals").upsert(rec);
+    await mysql.execute(
+      `INSERT INTO signals
+       (id, pair, market, timer, mode, direction, entry, expiry, accuracy, strength, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         pair = VALUES(pair), market = VALUES(market), timer = VALUES(timer),
+         mode = VALUES(mode), direction = VALUES(direction), entry = VALUES(entry),
+         expiry = VALUES(expiry), accuracy = VALUES(accuracy),
+         strength = VALUES(strength), created_at = VALUES(created_at)`,
+      [rec.id, rec.pair, rec.market, rec.timer, rec.mode, rec.direction, rec.entry, rec.expiry, rec.accuracy, rec.strength, rec.created_at],
+    );
     return json({ ok: true, signal: rec });
   }
 

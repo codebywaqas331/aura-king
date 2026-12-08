@@ -1,93 +1,65 @@
--- FR-KING AURA database schema
--- PostgreSQL / Supabase
--- Run this file once in the Supabase SQL editor.
+-- FR-KING AURA - MySQL / MariaDB schema
+-- Host: Hostinger MySQL
+-- Run once in phpMyAdmin or MySQL SQL runner.
 
-create table if not exists public.app_config (
-  id integer primary key default 1,
-  data jsonb not null default '{}'::jsonb,
-  constraint app_config_single_row check (id = 1)
-);
+CREATE TABLE IF NOT EXISTS app_config (
+  id INT NOT NULL PRIMARY KEY,
+  data JSON NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT app_config_single_row CHECK (id = 1)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-create table if not exists public.licenses (
-  id text primary key,
-  license_key text not null unique,
-  full_name text not null default '',
-  phone text not null default '',
-  email text not null default '',
-  amount text not null default '',
-  status text not null default 'pending',
-  duration_label text not null default '1 Month',
-  expires_at timestamptz,
-  lifetime boolean not null default false,
-  max_devices integer not null default 1,
-  license_devices jsonb not null default '[]'::jsonb,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  constraint licenses_valid_status
-    check (status in ('pending', 'approved', 'blocked')),
-  constraint licenses_positive_device_limit
-    check (max_devices >= 1)
-);
+CREATE TABLE IF NOT EXISTS licenses (
+  id VARCHAR(100) NOT NULL PRIMARY KEY,
+  license_key VARCHAR(255) NOT NULL UNIQUE,
+  full_name VARCHAR(200) NOT NULL DEFAULT '',
+  phone VARCHAR(50) NOT NULL DEFAULT '',
+  email VARCHAR(200) NOT NULL DEFAULT '',
+  amount VARCHAR(100) NOT NULL DEFAULT '',
+  status VARCHAR(20) NOT NULL DEFAULT 'pending',
+  duration_label VARCHAR(50) NOT NULL DEFAULT '1 Month',
+  expires_at DATETIME NULL,
+  lifetime TINYINT(1) NOT NULL DEFAULT 0,
+  max_devices INT NOT NULL DEFAULT 1,
+  license_devices JSON NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT licenses_valid_status CHECK (status IN ('pending', 'approved', 'blocked')),
+  CONSTRAINT licenses_positive_device_limit CHECK (max_devices >= 1),
+  INDEX idx_licenses_status (status),
+  INDEX idx_licenses_expires_at (expires_at),
+  INDEX idx_licenses_created_at (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-create table if not exists public.signals (
-  id text primary key,
-  pair text not null,
-  market text,
-  timer text,
-  mode text,
-  direction text not null,
-  entry text,
-  expiry text,
-  accuracy text,
-  strength text,
-  created_at timestamptz not null default now()
-);
+CREATE TABLE IF NOT EXISTS signals (
+  id VARCHAR(100) NOT NULL PRIMARY KEY,
+  pair VARCHAR(100) NOT NULL,
+  market VARCHAR(100) NULL,
+  timer VARCHAR(50) NULL,
+  mode VARCHAR(50) NULL,
+  direction VARCHAR(20) NOT NULL,
+  entry VARCHAR(100) NULL,
+  expiry VARCHAR(100) NULL,
+  accuracy VARCHAR(50) NULL,
+  strength VARCHAR(50) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_signals_created_at (created_at),
+  INDEX idx_signals_pair (pair)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-create index if not exists licenses_status_idx on public.licenses (status);
-create index if not exists licenses_expires_at_idx on public.licenses (expires_at);
-create index if not exists licenses_created_at_idx on public.licenses (created_at desc);
-create index if not exists signals_created_at_idx on public.signals (created_at desc);
-create index if not exists signals_pair_idx on public.signals (pair);
-
-create or replace function public.set_updated_at()
-returns trigger
-language plpgsql
-set search_path = public
-as $$
-begin
-  new.updated_at = now();
-  return new;
-end;
-$$;
-
-drop trigger if exists licenses_set_updated_at on public.licenses;
-create trigger licenses_set_updated_at
-before update on public.licenses
-for each row execute function public.set_updated_at();
-
-alter table public.app_config enable row level security;
-alter table public.licenses enable row level security;
-alter table public.signals enable row level security;
-
-grant all on table public.app_config to service_role;
-grant all on table public.licenses to service_role;
-grant all on table public.signals to service_role;
-grant usage, select on all sequences in schema public to service_role;
-
-insert into public.app_config (id, data)
-values (
+INSERT INTO app_config (id, data)
+VALUES (
   1,
-  '{
-    "apiKey": "",
-    "recoveryEmail": "",
-    "supabaseUrl": "",
-    "supabaseAnonKey": "",
-    "authMode": "local",
-    "allowMasterApiKeyBypass": false,
-    "whatsappUrl": "",
-    "telegramUrl": "",
-    "phone": "",
-    "developer": ""
-  }'::jsonb
+  JSON_OBJECT(
+    'apiKey', '',
+    'recoveryEmail', '',
+    'authMode', 'local',
+    'allowMasterApiKeyBypass', false,
+    'whatsappUrl', '',
+    'telegramUrl', '',
+    'phone', '',
+    'developer', ''
+  )
 )
-on conflict (id) do nothing;
+ON DUPLICATE KEY UPDATE id = VALUES(id);

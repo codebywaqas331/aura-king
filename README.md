@@ -1,14 +1,4 @@
-# Welcome to your Lovable project
-
-This project was built with [Lovable](https://lovable.dev).
-
-## Build with Lovable
-
-Open your project in the [Lovable editor](https://lovable.dev) and keep building.
-
-- **Ship faster**: describe what you want to build and Lovable handles the code.
-- **Stay in sync**: connect the project to GitHub and every change made in Lovable is committed straight to your repository.
-- **Full ownership**: this code is yours. Push to your repository and your changes sync back into Lovable, ready for your next prompt.
+# FR-KING AURA
 
 ## Development
 
@@ -37,7 +27,7 @@ This application requires **Hostinger VPS / Cloud Startup with Node.js**, not or
 - Ubuntu or Hostinger-supported Linux Node.js runtime
 - Node.js 22 LTS
 - npm
-- Supabase project with the [database SQL](/database.sql) applied
+- MySQL database with the [database SQL](/database.sql) applied
 - Environment variables configured in Hostinger's Node.js application panel
 
 ### Build and start
@@ -46,18 +36,21 @@ Upload the repository and run:
 
 ```sh
 npm ci
-npm run build:hostinger
+npm run build
 npm run start
 ```
 
 Configure these Node.js application values:
 
+- Build command: `npm run build`
+- Hostinger command if fixed to `npm run dev`: the `dev` script now runs the production build and exits
+- Output directory: `build`
 - Startup command: `npm run start`
 - Port: use the `PORT` value supplied by Hostinger
 - Root: repository directory
 - Environment variables: copy [.env.example](/.env.example) and replace every placeholder
 
-The production build is generated in `.output/`. The server entry is `.output/server/index.mjs`.
+The production server build is generated in `.output/`, with entry `.output/server/index.mjs`. The build script mirrors the generated output into `build/` for Hostinger's configured output directory. Set Hostinger's output directory to `build`; this setting is managed by Hostinger and is not stored in this repository.
 
 Verify deployment:
 
